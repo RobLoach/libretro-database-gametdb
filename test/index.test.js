@@ -438,3 +438,17 @@ test('matchSource and getSourceDat add metadata under the keys of another databa
 	assert.deepStrictEqual(names(bySerial), ['Only in GameTDB (USA)'])
 	assert.match(bySerial, /rom \( serial "DL-DOL-GAAE-USA" \)/)
 })
+
+test('gameToEntry skips placeholder release dates', () => {
+	const date = (year, month, day) => {
+		const { releaseyear, releasemonth, releaseday } = gameToEntry({
+			$: { name: 'Game (USA)' }, id: ['GAME01'], date: [{ $: { year, month, day } }]
+		})
+		return [releaseyear, releasemonth, releaseday]
+	}
+	assert.deepStrictEqual(date('2002', '11', '1'), ['2002', '11', '1'])
+	assert.deepStrictEqual(date('2010', '1', '1'), [undefined, undefined, undefined])
+	assert.deepStrictEqual(date('2010', '01', '01'), [undefined, undefined, undefined])
+	assert.deepStrictEqual(date('2014', '', ''), [undefined, undefined, undefined])
+	assert.deepStrictEqual(date('', '', ''), [undefined, undefined, undefined])
+})

@@ -335,13 +335,23 @@ function cleanHash(value) {
 	return typeof value == 'string' ? value.replace(/\s+/g, '').toUpperCase() || undefined : undefined
 }
 
+/**
+ * The release date, skipping placeholders. GameTDB often has the wrong year when there's only a year, or January 1st.
+ */
+function releaseDate(date) {
+	const { year, month, day } = date?.$ ?? {}
+	if (!(year > 0 && month > 0 && day > 0) || (month == 1 && day == 1)) {
+		return {}
+	}
+	return { releaseyear: year, releasemonth: month, releaseday: day }
+}
+
 function gameToEntry(game, padName = 'Controller') {
 	const serial = game.id?.[0]
 	if (!serial) {
 		return null
 	}
 
-	const date = game.date?.[0]?.$
 	// Regions, like "USA,EUR" to "USA, Europe", or "World" when it includes "ALL"
 	const region = (typeof game.region?.[0] == 'string' && game.region[0].trim()) || serialRegion(serial) || ''
 	const regions = [...new Set(region.split(',').map(code => regionNames[code.trim()]).filter(Boolean))]
@@ -350,9 +360,7 @@ function gameToEntry(game, padName = 'Controller') {
 		serial,
 		developer: cleanCompanies(game.developer?.[0]),
 		publisher: cleanCompanies(game.publisher?.[0]),
-		releaseyear: date?.year,
-		releasemonth: date?.month,
-		releaseday: date?.day,
+		...releaseDate(game.date?.[0]),
 		region: regions.includes('World') ? 'World' : regions.join(', ') || undefined,
 		// Like "WiiWare" or "eShop", where Wii discs have an empty type
 		type: (typeof game.type?.[0] == 'string' && game.type[0].trim()) || 'Wii'
