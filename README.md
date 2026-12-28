@@ -7,6 +7,7 @@ Generates DAT files from [GameTDB](https://www.gametdb.com) for [libretro-databa
 - `Nintendo - Nintendo DS.dat`
 - `Nintendo - Nintendo Switch.dat`
 - `Nintendo - Wii.dat`
+- `Nintendo - Wii (Digital).dat`
 - `Nintendo - Wii U.dat`
 - `Sony - PlayStation 3.dat`
 
