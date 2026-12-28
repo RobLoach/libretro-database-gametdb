@@ -215,6 +215,20 @@ const datFields = [
 	['description', true]
 ]
 
+// No-Intro's Virtual Console system tags mapped to GameTDB's types.
+const virtualConsoleTypes = {
+	NES: 'VC-NES',
+	SNES: 'VC-SNES',
+	N64: 'VC-N64',
+	SMS: 'VC-SMS',
+	SMD: 'VC-MD',
+	NG: 'VC-NEOGEO',
+	TGX: 'VC-PCE',
+	C64: 'VC-C64',
+	MSX: 'VC-MSX',
+	Arcade: 'VC-Arcade'
+}
+
 // The optional ROM fields, in the order they are written.
 const romFields = ['size', 'crc', 'md5', 'sha1']
 
@@ -461,9 +475,9 @@ function cleanTitle(val) {
 }
 
 /**
- * Construct a DAT entry based on the given game.
+ * The optional DAT fields of the given game.
  */
-function datEntry(game, extension) {
+function datEntryFields(game) {
 	let gameEntries = ''
 	for (const [key, quoted] of datFields) {
 		const value = cleanValue(game[key])
@@ -472,7 +486,13 @@ function datEntry(game, extension) {
 			gameEntries += `\n	${key} ${quoted ? `"${value}"` : value}`
 		}
 	}
+	return gameEntries
+}
 
+/**
+ * Construct a DAT entry based on the given game.
+ */
+function datEntry(game, extension) {
 	let romEntries = ''
 	for (const key of romFields) {
 		if (game[key]) {
@@ -484,7 +504,7 @@ function datEntry(game, extension) {
 	return `
 game (
 	name "${gameName}"
-	serial "${cleanValue(game.serial)}"${gameEntries}
+	serial "${cleanValue(game.serial)}"${datEntryFields(game)}
 	rom (
 		name "${gameName}.${extension}"${romEntries}
 		serial "${cleanValue(game.serial)}"
@@ -549,6 +569,8 @@ function getDatabase(games, types = null, padName = undefined) {
 function parseDat(dat) {
 	return dat.split(/^game \(/m).slice(1).map(game => ({
 		name: game.match(/\bname "(.*?)"/)?.[1],
+		region: game.match(/\bregion "(.*?)"/)?.[1],
+		serial: game.match(/\bserial "(.*?)"/)?.[1],
 		crc: game.match(/\bcrc ([0-9a-f]+)/i)?.[1].toUpperCase()
 	}))
 }
@@ -561,6 +583,85 @@ function renameGames(database, named) {
 	return database
 		.map(game => ({ ...game, name: names.get(game.crc) ?? game.name }))
 		.sort(compareGames)
+}
+
+/**
+ * The GameTDB type of a No-Intro Wii name, like "WiiWare" for "Game (USA) (WiiWare)". DLC and channels don't have one.
+ */
+function digitalType(name) {
+	if (name.includes('(DLC)')) {
+		return undefined
+	}
+	return name.includes('(WiiWare)') ? 'WiiWare' : virtualConsoleTypes[name.match(/\((\w+)\) \(Virtual Console\)/)?.[1]]
+}
+
+/**
+ * Reduce a name to what No-Intro and GameTDB agree on, like "Game, The - Part 2 (USA)" to "thegamepart2".
+ */
+function matchTitle(name) {
+	return cleanTitle(name)
+		.replace(/\(.*?\)/g, '')
+		.replace(/^(.*?), (The|An?)\b/, '$2 $1')
+		.replaceAll('&', 'and')
+		.toLowerCase()
+		.replace(/[^\p{L}\p{N}]/gu, '')
+}
+
+/**
+ * Find the GameTDB data of No-Intro's WiiWare and Virtual Console games, by CRC, then serial, then the
+ * title, region and type. Games that several entries could be are skipped.
+ */
+function matchDigital(games, digital) {
+	const byCrc = new Map()
+	const bySerial = new Map()
+	const byTitle = new Map()
+	const add = (map, key, entry) => map.set(key, (map.get(key) ?? new Set()).add(entry))
+	const types = ['WiiWare', ...Object.values(virtualConsoleTypes)]
+	for (const game of games) {
+		const entry = gameToEntry(game)
+		if (!entry || !types.includes(entry.type)) {
+			continue
+		}
+		add(bySerial, entry.serial, entry)
+		entry.roms.forEach(rom => add(byCrc, rom.crc, entry))
+		const titles = [entry.name, game.$?.name, ...(game.locale ?? []).map(locale => locale.title?.[0])]
+			.filter(title => typeof title == 'string').map(matchTitle).filter(Boolean)
+		for (const region of entry.region?.split(', ') ?? []) {
+			titles.forEach(title => add(byTitle, [entry.type, region, title].join('|'), entry))
+		}
+	}
+
+	const matches = []
+	for (const { name, region, serial, crc } of digital) {
+		const type = digitalType(name)
+		if (!type || !crc) {
+			continue
+		}
+		let titled = (region?.split(', ') ?? [])
+			.flatMap(value => [...byTitle.get([type, value, matchTitle(name)].join('|')) ?? []])
+		// Demos share their title with the game, and have an ID starting with "X"
+		if (type == 'WiiWare' && new Set(titled).size > 1) {
+			titled = titled.filter(entry => entry.serial.startsWith('X') == name.includes('(Demo)'))
+		}
+		const found = [byCrc.get(crc), bySerial.get(serial), new Set(titled)].find(entries => entries?.size == 1)
+		if (found) {
+			matches.push({ ...[...found][0], name, crc })
+		}
+	}
+	return matches
+}
+
+/**
+ * Build a DAT that only adds metadata to another one's games, which keep their names and regions.
+ */
+function getMetadataDat(database, title, extension, version) {
+	return header(title, [extension], version) + database.map(game => `
+game (
+	comment "${cleanValue(game.name)}"
+	serial "${cleanValue(game.serial)}"${datEntryFields({ ...game, region: undefined })}
+	rom ( crc ${game.crc} )
+)
+`).join('')
 }
 
 /**
@@ -590,7 +691,12 @@ async function buildDat(source, outputs, useCache) {
 	await decompress(`${source}.zip`, 'dist')
 	const games = await readDB(`dist/${source}.xml`)
 	for (const output of outputs) {
-		const { title, extension, file, names } = output
+		const { title, extension, file, names, digital } = output
+		if (digital) {
+			const database = matchDigital(games, parseDat(fs.readFileSync(`libretro-database/${digital}.dat`, 'utf8')))
+			fs.writeFileSync(`libretro-database/dat/${file}.dat`, getMetadataDat(database, title, extension))
+			continue
+		}
 		let database = getOutput(games, output)
 		if (names) {
 			database = renameGames(database, parseDat(fs.readFileSync(`libretro-database/${names}.dat`, 'utf8')))
@@ -614,6 +720,13 @@ async function main(args = process.argv.slice(2)) {
 			file: 'Nintendo - Wii',
 			// This DAT's names are the ones scans use, and libretro-thumbnails follows Redump's
 			names: 'metadat/redump/Nintendo - Wii'
+		},
+		{
+			title: 'Nintendo - Wii (Digital)',
+			extension: 'wad',
+			file: 'Nintendo - Wii (Digital)',
+			// Matched by CRC, which GameTDB rarely has, so this only adds metadata to No-Intro's games
+			digital: 'metadat/no-intro/Nintendo - Wii (Digital)'
 		},
 		{ types: ['GameCube'], title: 'Nintendo - Nintendo GameCube', extension: 'iso', file: 'Nintendo - GameCube' }
 	], useCache)
@@ -673,8 +786,10 @@ module.exports = {
 	gameToEntry,
 	getDat,
 	getDatabase,
+	getMetadataDat,
 	getOutput,
 	header,
+	matchDigital,
 	parseDat,
 	readDB,
 	renameGames,
