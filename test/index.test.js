@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert')
 const path = require('path')
-const { cleanCompanies, cleanDescription, cleanLanguages, cleanTitle, datEntry, gameToEntry, getDat, getDatabase, getOutput, readDB, serialRegion } = require('..')
+const { cleanCompanies, cleanDescription, cleanLanguages, cleanTitle, datEntry, gameToEntry, getDat, getDatabase, getOutput, parseDat, readDB, renameGames, serialRegion } = require('..')
 
 const fixture = path.join(__dirname, 'fixtures', 'wiitdb.xml')
 
@@ -301,4 +301,32 @@ test('getOutput adds downloads without renaming the discs', () => {
 	assert.match(dat, /name "Axiom Verge \(USA\)\.wux"\n		serial "AVEE0W"/)
 	assert.match(dat, /name "Axiom Verge \(USA\)\.wua"\n		serial "AVEE"/)
 	assert.deepStrictEqual(getOutput(games, { types: ['WiiU'] }).map(game => game.serial), ['AVEE0W'])
+})
+
+test('renameGames uses the names of the same dumps, keeping the others', () => {
+	const redump = parseDat(`clrmamepro (
+	name "Nintendo - Wii"
+)
+
+game (
+	name "Okami (USA)"
+	serial "RVL-ROWE-USA"
+	rom ( name "Okami (USA).iso" size 4699979776 crc 1a2b3c4d serial "RVL-ROWE-USA" )
+)
+game (
+	name "No Dump (USA)"
+	rom ( name "No Dump (USA).iso" )
+)
+`)
+	assert.deepStrictEqual(redump, [
+		{ name: 'Okami (USA)', crc: '1A2B3C4D' },
+		{ name: 'No Dump (USA)', crc: undefined }
+	])
+	assert.deepStrictEqual(renameGames([
+		{ name: 'Other: Demo (USA)', serial: 'DOTE01' },
+		{ name: 'Ōkami: Wii (USA)', serial: 'ROWE08', crc: '1A2B3C4D' }
+	], redump), [
+		{ name: 'Okami (USA)', serial: 'ROWE08', crc: '1A2B3C4D' },
+		{ name: 'Other: Demo (USA)', serial: 'DOTE01' }
+	])
 })
