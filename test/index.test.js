@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert')
 const path = require('path')
-const { cleanCompanies, cleanDescription, cleanLanguages, cleanTitle, datEntry, gameToEntry, getDat, getDatabase, readDB, serialRegion } = require('..')
+const { cleanCompanies, cleanDescription, cleanLanguages, cleanTitle, datEntry, gameToEntry, getDat, getDatabase, getOutput, readDB, serialRegion } = require('..')
 
 const fixture = path.join(__dirname, 'fixtures', 'wiitdb.xml')
 
@@ -279,4 +279,26 @@ test('gameToEntry uses the serial region when GameTDB has none, instead of USA',
 	assert.strictEqual(gameToEntry(game('BLES00406')).name, 'Game (Europe)')
 	assert.strictEqual(gameToEntry(game('A3LVB')).region, undefined)
 	assert.strictEqual(gameToEntry(game('A3LVB')).name, 'Game')
+})
+
+test('getOutput adds downloads without renaming the discs', () => {
+	const game = (id, type) => ({
+		id: [id],
+		type: [type],
+		region: ['NTSC-U'],
+		languages: ['EN'],
+		locale: [{ $: { lang: 'EN' }, title: ['Axiom Verge'] }]
+	})
+	const games = [game('AVEE', 'eShop'), game('AVEE0W', 'WiiU'), game('HNQE', 'Channel')]
+	const database = getOutput(games, { types: ['WiiU'], downloads: { types: ['eShop'], extension: 'wua' } })
+	assert.deepStrictEqual(database.map(({ name, serial }) => ({ name, serial })), [
+		{ name: 'Axiom Verge (USA)', serial: 'AVEE0W' },
+		{ name: 'Axiom Verge (USA)', serial: 'AVEE' }
+	])
+
+	const dat = getDat(database, 'Nintendo - Nintendo Wii U', 'wux')
+	assert.match(dat, /extensions "wux\|wua"/)
+	assert.match(dat, /name "Axiom Verge \(USA\)\.wux"\n		serial "AVEE0W"/)
+	assert.match(dat, /name "Axiom Verge \(USA\)\.wua"\n		serial "AVEE"/)
+	assert.deepStrictEqual(getOutput(games, { types: ['WiiU'] }).map(game => game.serial), ['AVEE0W'])
 })
