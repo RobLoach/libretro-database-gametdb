@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert')
 const path = require('path')
-const { cleanCompanies, cleanDescription, cleanLanguages, cleanTitle, datEntry, gameToEntry, getDat, getDatabase, getMetadataDat, getOutput, matchDigital, parseDat, readDB, renameGames, serialRegion } = require('..')
+const { cleanCompanies, cleanDescription, cleanLanguages, cleanTitle, datEntry, gameToEntry, getDat, getDatabase, getMetadataDat, getOutput, getSourceDat, matchDigital, matchSource, parseDat, readDB, renameGames, serialId, serialRegion } = require('..')
 
 const fixture = path.join(__dirname, 'fixtures', 'wiitdb.xml')
 
@@ -319,8 +319,8 @@ game (
 )
 `)
 	assert.deepStrictEqual(redump, [
-		{ name: 'Okami (USA)', region: undefined, serial: 'RVL-ROWE-USA', crc: '1A2B3C4D' },
-		{ name: 'No Dump (USA)', region: undefined, serial: undefined, crc: undefined }
+		{ name: 'Okami (USA)', region: undefined, language: undefined, serial: 'RVL-ROWE-USA', crc: '1A2B3C4D' },
+		{ name: 'No Dump (USA)', region: undefined, language: undefined, serial: undefined, crc: undefined }
 	])
 	assert.deepStrictEqual(renameGames([
 		{ name: 'Other: Demo (USA)', serial: 'DOTE01' },
@@ -382,4 +382,59 @@ game (
 	rom ( crc 0000000A )
 )
 `)
+})
+
+test('serialId reads the GameTDB ID from a serial', () => {
+	assert.strictEqual(serialId('AMGP'), 'AMGP')
+	assert.strictEqual(serialId('CTR-P-ABVE'), 'ABVE')
+	assert.strictEqual(serialId('NTR-P-AXXJ'), 'AXXJ')
+	assert.strictEqual(serialId('BLES-01393'), 'BLES01393')
+	assert.strictEqual(serialId('BLES-00877/E/RUS'), 'BLES00877')
+	assert.strictEqual(serialId('BLES-013931'), undefined)
+	assert.strictEqual(serialId('!n/a'), undefined)
+})
+
+test('matchSource and getSourceDat add metadata under the keys of another database', () => {
+	const game = (id, title, crc) => ({
+		id: [id],
+		type: ['DS'],
+		region: ['NTSC-U'],
+		languages: ['EN'],
+		genre: ['puzzle'],
+		locale: [{ $: { lang: 'EN' }, title: [title] }],
+		rom: crc ? [{ $: { crc } }] : []
+	})
+	const games = [
+		game('AAAE', 'Encrypted', '0000000A'),
+		game('ABBE', 'No Dump'),
+		game('ACCE', 'Only in GameTDB'),
+		game('ADDE', 'Shared ID')
+	]
+	const output = { types: ['DS'] }
+	const matches = matchSource(games, [
+		{ name: 'Encrypted (USA)', serial: 'AAAE', crc: '000000A1', language: 'English / French' },
+		{ name: 'No Dump - Renamed (USA)', serial: 'ABBE', crc: '000000B1' },
+		{ name: 'Shared ID (USA)', serial: 'ADDE', crc: '000000D1' },
+		{ name: 'Flash Cartridge (World)', serial: 'ADDE', crc: '000000D2' },
+		{ name: 'By CRC (USA)', serial: 'DL-DOL-GAAE-USA', crc: '0000000A' },
+		{ name: 'No Serial (USA)', crc: '000000E1' }
+	], output)
+	assert.deepStrictEqual(matches.map(({ id, serial, crc, language }) => ({ id, serial, crc, language })), [
+		{ id: 'AAAE', serial: 'AAAE', crc: '000000A1', language: undefined },
+		{ id: 'ABBE', serial: 'ABBE', crc: '000000B1', language: 'English' },
+		{ id: 'ADDE', serial: 'ADDE', crc: '000000D1', language: 'English' },
+		{ id: 'AAAE', serial: 'DL-DOL-GAAE-USA', crc: '0000000A', language: 'English' }
+	])
+
+	// Encrypted dumps are kept when matching by CRC
+	const names = dat => parseDat(dat).map(game => game.name).filter(Boolean)
+	const database = getDatabase(games, output.types)
+	const byCrc = getSourceDat(database, matches.slice(0, 3), 'crc', 'Nintendo - Nintendo DS', 'nds')
+	assert.deepStrictEqual(names(byCrc), ['Encrypted (USA)', 'Only in GameTDB (USA)'])
+	assert.deepStrictEqual(names(getSourceDat(database, matches.slice(3), 'crc', 'Nintendo - Nintendo DS', 'nds')), ['No Dump (USA)', 'Only in GameTDB (USA)', 'Shared ID (USA)'])
+	assert.match(byCrc, /comment "No Dump - Renamed \(USA\)"\n	serial "ABBE"\n	language "English"\n	genre "Puzzle"\n	rom \( crc 000000B1 \)/)
+
+	const bySerial = getSourceDat(database, matches, 'serial', 'Nintendo - Nintendo GameCube', 'iso')
+	assert.deepStrictEqual(names(bySerial), ['Only in GameTDB (USA)'])
+	assert.match(bySerial, /rom \( serial "DL-DOL-GAAE-USA" \)/)
 })

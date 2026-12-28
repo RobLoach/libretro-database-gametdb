@@ -570,6 +570,7 @@ function parseDat(dat) {
 	return dat.split(/^game \(/m).slice(1).map(game => ({
 		name: game.match(/\bname "(.*?)"/)?.[1],
 		region: game.match(/\bregion "(.*?)"/)?.[1],
+		language: game.match(/\blanguage "(.*?)"/)?.[1],
 		serial: game.match(/\bserial "(.*?)"/)?.[1],
 		crc: game.match(/\bcrc ([0-9a-f]+)/i)?.[1].toUpperCase()
 	}))
@@ -624,8 +625,7 @@ function matchDigital(games, digital) {
 		}
 		add(bySerial, entry.serial, entry)
 		entry.roms.forEach(rom => add(byCrc, rom.crc, entry))
-		const titles = [entry.name, game.$?.name, ...(game.locale ?? []).map(locale => locale.title?.[0])]
-			.filter(title => typeof title == 'string').map(matchTitle).filter(Boolean)
+		const titles = gameTitles(game, entry)
 		for (const region of entry.region?.split(', ') ?? []) {
 			titles.forEach(title => add(byTitle, [entry.type, region, title].join('|'), entry))
 		}
@@ -652,16 +652,98 @@ function matchDigital(games, digital) {
 }
 
 /**
- * Build a DAT that only adds metadata to another one's games, which keep their names and regions.
+ * The titles a game goes by, in any language.
  */
-function getMetadataDat(database, title, extension, version) {
-	return header(title, [extension], version) + database.map(game => `
+function gameTitles(game, entry) {
+	return [entry.name, game.$?.name, ...(game.locale ?? []).map(locale => locale.title?.[0])]
+		.filter(title => typeof title == 'string').map(matchTitle).filter(Boolean)
+}
+
+/**
+ * The GameTDB ID in a No-Intro or Redump serial, like "ABVE" for "CTR-P-ABVE", or "BLES01393" for "BLES-01393/ANZ".
+ */
+function serialId(serial) {
+	const ps3 = serial.match(/^([A-Z]{4})-(\d{5})(?!\d)/)
+	return ps3 ? ps3[1] + ps3[2] : serial.match(/^(?:(?:NTR|TWL|CTR|KTR)-[A-Z]-)?([A-Z0-9]{4})$/)?.[1]
+}
+
+/**
+ * Find the GameTDB data of the games in another database, by CRC, then the ID in their serial.
+ */
+function matchSource(games, source, { types, pad }) {
+	const byCrc = new Map()
+	const byId = new Map()
+	for (const game of games) {
+		const entry = gameToEntry(game, pad)
+		if (!entry || !types.includes(entry.type)) {
+			continue
+		}
+		const match = { entry, titles: gameTitles(game, entry) }
+		entry.roms.forEach(rom => byCrc.set(rom.crc, match))
+		byId.set(entry.serial, match)
+	}
+
+	// Prototypes and flash cartridges can have the ID of another game
+	const titlesById = new Map()
+	for (const { name, serial } of source) {
+		const id = serial && serialId(serial)
+		if (id) {
+			titlesById.set(id, (titlesById.get(id) ?? new Set()).add(matchTitle(name)))
+		}
+	}
+
+	const matches = []
+	for (const { name, language, serial, crc } of source) {
+		if (!serial) {
+			continue
+		}
+		let match = byCrc.get(crc)
+		if (!match) {
+			const id = serialId(serial)
+			match = byId.get(id)
+			if (match && titlesById.get(id).size > 1 && !match.titles.includes(matchTitle(name))) {
+				continue
+			}
+		}
+		if (match) {
+			const { entry } = match
+			matches.push({ ...entry, id: entry.serial, name, serial, crc, language: language ? undefined : entry.language })
+		}
+	}
+	return matches
+}
+
+/**
+ * Construct an entry that only adds metadata to another DAT's game, which keeps its name and region. The
+ * key is the ROM field its database is matched by, "crc" or "serial".
+ */
+function metadataEntry(game, key = 'crc') {
+	const serial = cleanValue(game.serial)
+	return `
 game (
 	comment "${cleanValue(game.name)}"
-	serial "${cleanValue(game.serial)}"${datEntryFields({ ...game, region: undefined })}
-	rom ( crc ${game.crc} )
+	serial "${serial}"${datEntryFields({ ...game, region: undefined })}
+	rom ( ${key == 'crc' ? `crc ${game.crc}` : `serial "${serial}"`} )
 )
-`).join('')
+`
+}
+
+/**
+ * Build a DAT that only adds metadata to another one's games.
+ */
+function getMetadataDat(database, title, extension, version) {
+	return header(title, [extension], version) + database.map(game => metadataEntry(game)).join('')
+}
+
+/**
+ * Add the metadata of another database's games to a DAT, in place of the entries that can't be matched on their own.
+ */
+function getSourceDat(database, matches, key, title, extension, version) {
+	const keys = new Map(matches.filter(game => game[key]).map(game => [game[key], game]))
+	const ids = new Set([...keys.values()].map(game => game.id))
+	// GameTDB's CRCs of DS and 3DS games are of encrypted dumps, which No-Intro's decrypted ones don't replace
+	const kept = database.filter(game => !keys.has(game[key]) && (!ids.has(game.serial) || (key == 'crc' && game.crc)))
+	return getDat(kept, title, extension, version) + [...keys.values()].map(game => metadataEntry(game, key)).join('')
 }
 
 /**
@@ -686,20 +768,32 @@ function getOutput(games, { types, pad, downloads }) {
 		.map(game => ({ ...game, extension: downloads.extension })))
 }
 
+/**
+ * Read a DAT from libretro-database, like "metadat/redump/Nintendo - Wii".
+ */
+function readDat(file) {
+	return parseDat(fs.readFileSync(`libretro-database/${file}.dat`, 'utf8'))
+}
+
 async function buildDat(source, outputs, useCache) {
 	await downloadDB(`https://www.gametdb.com/${source}.zip`, `${source}.zip`, useCache)
 	await decompress(`${source}.zip`, 'dist')
 	const games = await readDB(`dist/${source}.xml`)
 	for (const output of outputs) {
-		const { title, extension, file, names, digital } = output
+		const { title, extension, file, names, digital, metadata } = output
 		if (digital) {
-			const database = matchDigital(games, parseDat(fs.readFileSync(`libretro-database/${digital}.dat`, 'utf8')))
+			const database = matchDigital(games, readDat(digital))
 			fs.writeFileSync(`libretro-database/dat/${file}.dat`, getMetadataDat(database, title, extension))
 			continue
 		}
 		let database = getOutput(games, output)
 		if (names) {
-			database = renameGames(database, parseDat(fs.readFileSync(`libretro-database/${names}.dat`, 'utf8')))
+			database = renameGames(database, readDat(names))
+		}
+		if (metadata) {
+			const matches = matchSource(games, readDat(metadata.file), { ...output, ...metadata })
+			fs.writeFileSync(`libretro-database/dat/${file}.dat`, getSourceDat(database, matches, metadata.key, title, extension))
+			continue
 		}
 		fs.writeFileSync(`libretro-database/dat/${file}.dat`, getDat(database, title, extension))
 	}
@@ -728,12 +822,25 @@ async function main(args = process.argv.slice(2)) {
 			// Matched by CRC, which GameTDB rarely has, so this only adds metadata to No-Intro's games
 			digital: 'metadat/no-intro/Nintendo - Wii (Digital)'
 		},
-		{ types: ['GameCube'], title: 'Nintendo - Nintendo GameCube', extension: 'iso', file: 'Nintendo - GameCube' }
+		{
+			types: ['GameCube'],
+			title: 'Nintendo - Nintendo GameCube',
+			extension: 'iso',
+			file: 'Nintendo - GameCube',
+			metadata: { file: 'metadat/redump/Nintendo - GameCube', key: 'serial' }
+		}
 	], useCache)
 
 	console.log('Sony PlayStation 3')
 	await buildDat('ps3tdb', [
-		{ types: ['PS3'], title: 'Sony - PlayStation 3', extension: 'iso', file: 'Sony - PlayStation 3', pad: 'DualShock 3' }
+		{
+			types: ['PS3'],
+			title: 'Sony - PlayStation 3',
+			extension: 'iso',
+			file: 'Sony - PlayStation 3',
+			pad: 'DualShock 3',
+			metadata: { file: 'metadat/redump/Sony - PlayStation 3', key: 'serial' }
+		}
 	], useCache)
 
 	console.log('Nintendo Wii U')
@@ -754,12 +861,25 @@ async function main(args = process.argv.slice(2)) {
 
 	console.log('Nintendo 3DS')
 	await buildDat('3dstdb', [
-		{ types: ['3DS', 'New3DS'], title: 'Nintendo - Nintendo 3DS', extension: '3ds', file: 'Nintendo - Nintendo 3DS' }
+		{
+			types: ['3DS', 'New3DS'],
+			title: 'Nintendo - Nintendo 3DS',
+			extension: '3ds',
+			file: 'Nintendo - Nintendo 3DS',
+			// GameTDB lists some cartridges as 3DSWare
+			metadata: { file: 'metadat/no-intro/Nintendo - Nintendo 3DS', key: 'crc', types: ['3DS', 'New3DS', '3DSWare'] }
+		}
 	], useCache)
 
 	console.log('Nintendo DS')
 	await buildDat('dstdb', [
-		{ types: ['DS', 'DSi'], title: 'Nintendo - Nintendo DS', extension: 'nds', file: 'Nintendo - Nintendo DS' }
+		{
+			types: ['DS', 'DSi'],
+			title: 'Nintendo - Nintendo DS',
+			extension: 'nds',
+			file: 'Nintendo - Nintendo DS',
+			metadata: { file: 'metadat/no-intro/Nintendo - Nintendo DS', key: 'crc' }
+		}
 	], useCache)
 
 	console.log('Nintendo Switch')
@@ -788,10 +908,13 @@ module.exports = {
 	getDatabase,
 	getMetadataDat,
 	getOutput,
+	getSourceDat,
 	header,
 	matchDigital,
+	matchSource,
 	parseDat,
 	readDB,
 	renameGames,
+	serialId,
 	serialRegion
 }
