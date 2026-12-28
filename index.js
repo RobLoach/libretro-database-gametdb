@@ -539,18 +539,35 @@ function getDatabase(games, types = null, padName = undefined) {
 		.sort((a, b) => compare(a.name, b.name) || compare(a.serial, b.serial) || compare(a.crc, b.crc))
 }
 
+/**
+ * Build the DAT, where a game's own extension is used over the default one.
+ */
 function getDat(database, title, extension, version) {
-	return header(title, [extension], version) +
-		database.map(game => datEntry(game, extension)).join('')
+	const extensions = [...new Set([extension, ...database.map(game => game.extension ?? extension)])]
+	return header(title, extensions, version) +
+		database.map(game => datEntry(game, game.extension ?? extension)).join('')
+}
+
+/**
+ * The games of an output, followed by its downloadable ones. They are named apart, so that a download
+ * doesn't add a language tag to the disc it shares a name with.
+ */
+function getOutput(games, { types, pad, downloads }) {
+	const database = getDatabase(games, types, pad)
+	if (!downloads) {
+		return database
+	}
+	return database.concat(getDatabase(games, downloads.types, pad)
+		.map(game => ({ ...game, extension: downloads.extension })))
 }
 
 async function buildDat(source, outputs, useCache) {
 	await downloadDB(`https://www.gametdb.com/${source}.zip`, `${source}.zip`, useCache)
 	await decompress(`${source}.zip`, 'dist')
 	const games = await readDB(`dist/${source}.xml`)
-	for (const { types, title, extension, file, pad } of outputs) {
-		const database = getDatabase(games, types, pad)
-		fs.writeFileSync(`libretro-database/dat/${file}.dat`, getDat(database, title, extension))
+	for (const output of outputs) {
+		const { title, extension, file } = output
+		fs.writeFileSync(`libretro-database/dat/${file}.dat`, getDat(getOutput(games, output), title, extension))
 	}
 }
 
@@ -573,7 +590,18 @@ async function main(args = process.argv.slice(2)) {
 
 	console.log('Nintendo Wii U')
 	await buildDat('wiiutdb', [
-		{ types: ['WiiU'], title: 'Nintendo - Nintendo Wii U', extension: 'wux', file: 'Nintendo - Wii U', pad: 'Wii U GamePad' }
+		{
+			types: ['WiiU'],
+			title: 'Nintendo - Nintendo Wii U',
+			extension: 'wux',
+			file: 'Nintendo - Wii U',
+			pad: 'Wii U GamePad',
+			// RetroArch matches these by the product code in the .wua, which is their four character GameTDB ID
+			downloads: {
+				types: ['eShop', 'VC-NES', 'VC-SNES', 'VC-N64', 'VC-GBA', 'VC-DS', 'VC-PCE', 'VC-MSX'],
+				extension: 'wua'
+			}
+		}
 	], useCache)
 
 	console.log('Nintendo 3DS')
@@ -610,6 +638,7 @@ module.exports = {
 	gameToEntry,
 	getDat,
 	getDatabase,
+	getOutput,
 	header,
 	readDB,
 	serialRegion
