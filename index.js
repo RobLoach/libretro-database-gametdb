@@ -497,6 +497,10 @@ function compare(a, b) {
 	return a < b ? -1 : a > b ? 1 : 0
 }
 
+function compareGames(a, b) {
+	return compare(a.name, b.name) || compare(a.serial, b.serial) || compare(a.crc, b.crc)
+}
+
 /**
  * Split a game into one entry per dump, naming the revisions like "Game (USA) (Rev 1)".
  */
@@ -536,7 +540,27 @@ function getDatabase(games, types = null, padName = undefined) {
 		.filter(game => game && (typeList == null || typeList.includes(game.type)))
 	return addLanguageTags(entries)
 		.flatMap(splitRoms)
-		.sort((a, b) => compare(a.name, b.name) || compare(a.serial, b.serial) || compare(a.crc, b.crc))
+		.sort(compareGames)
+}
+
+/**
+ * Read the games of a libretro-database DAT.
+ */
+function parseDat(dat) {
+	return dat.split(/^game \(/m).slice(1).map(game => ({
+		name: game.match(/\bname "(.*?)"/)?.[1],
+		crc: game.match(/\bcrc ([0-9a-f]+)/i)?.[1].toUpperCase()
+	}))
+}
+
+/**
+ * Name the games after the same dumps in another database, keeping the names of those it doesn't have.
+ */
+function renameGames(database, named) {
+	const names = new Map(named.filter(game => game.crc).map(game => [game.crc, game.name]))
+	return database
+		.map(game => ({ ...game, name: names.get(game.crc) ?? game.name }))
+		.sort(compareGames)
 }
 
 /**
@@ -566,8 +590,12 @@ async function buildDat(source, outputs, useCache) {
 	await decompress(`${source}.zip`, 'dist')
 	const games = await readDB(`dist/${source}.xml`)
 	for (const output of outputs) {
-		const { title, extension, file } = output
-		fs.writeFileSync(`libretro-database/dat/${file}.dat`, getDat(getOutput(games, output), title, extension))
+		const { title, extension, file, names } = output
+		let database = getOutput(games, output)
+		if (names) {
+			database = renameGames(database, parseDat(fs.readFileSync(`libretro-database/${names}.dat`, 'utf8')))
+		}
+		fs.writeFileSync(`libretro-database/dat/${file}.dat`, getDat(database, title, extension))
 	}
 }
 
@@ -579,7 +607,14 @@ async function main(args = process.argv.slice(2)) {
 
 	console.log('Wii/GameCube')
 	await buildDat('wiitdb', [
-		{ types: ['Wii'], title: 'Nintendo - Nintendo Wii', extension: 'iso', file: 'Nintendo - Wii' },
+		{
+			types: ['Wii'],
+			title: 'Nintendo - Nintendo Wii',
+			extension: 'iso',
+			file: 'Nintendo - Wii',
+			// This DAT's names are the ones scans use, and libretro-thumbnails follows Redump's
+			names: 'metadat/redump/Nintendo - Wii'
+		},
 		{ types: ['GameCube'], title: 'Nintendo - Nintendo GameCube', extension: 'iso', file: 'Nintendo - GameCube' }
 	], useCache)
 
@@ -640,6 +675,8 @@ module.exports = {
 	getDatabase,
 	getOutput,
 	header,
+	parseDat,
 	readDB,
+	renameGames,
 	serialRegion
 }
