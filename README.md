@@ -16,7 +16,7 @@ Generates DAT files from [GameTDB](https://www.gametdb.com) for [libretro-databa
 1. Install [Node.js](https://nodejs.org) 18 or newer
 2. Run `git submodule update --init`
 3. Run `npm i`
-4. Run `npm start` to download the latest GameTDB data and write the DATs to `libretro-database/dat/`
+4. Run `npm start` to download the latest GameTDB data and write the DATs to `libretro-database/metadat/gametdb/`
     - Use `npm start -- --cached` to reuse previously downloaded `.zip` files
 5. Review the changes with `git -C libretro-database diff`, then submit them to [libretro-database](https://github.com/libretro/libretro-database) as a Pull Request
 

@@ -229,6 +229,9 @@ const virtualConsoleTypes = {
 	Arcade: 'VC-Arcade'
 }
 
+// Where the DATs are written.
+const outputDir = 'libretro-database/metadat/gametdb'
+
 // The optional ROM fields, in the order they are written.
 const romFields = ['size', 'crc', 'md5', 'sha1']
 
@@ -791,7 +794,7 @@ async function buildDat(source, outputs, useCache) {
 		const { title, extension, file, names, digital, metadata } = output
 		if (digital) {
 			const database = matchDigital(games, readDat(digital))
-			fs.writeFileSync(`libretro-database/dat/${file}.dat`, getMetadataDat(database, title, extension))
+			fs.writeFileSync(`${outputDir}/${file}.dat`, getMetadataDat(database, title, extension))
 			continue
 		}
 		let database = getOutput(games, output)
@@ -800,17 +803,18 @@ async function buildDat(source, outputs, useCache) {
 		}
 		if (metadata) {
 			const matches = matchSource(games, readDat(metadata.file), { ...output, ...metadata })
-			fs.writeFileSync(`libretro-database/dat/${file}.dat`, getSourceDat(database, matches, metadata.key, title, extension))
+			fs.writeFileSync(`${outputDir}/${file}.dat`, getSourceDat(database, matches, metadata.key, title, extension))
 			continue
 		}
-		fs.writeFileSync(`libretro-database/dat/${file}.dat`, getDat(database, title, extension))
+		fs.writeFileSync(`${outputDir}/${file}.dat`, getDat(database, title, extension))
 	}
 }
 
 async function main(args = process.argv.slice(2)) {
-	if (!fs.existsSync('libretro-database/dat')) {
-		throw new Error('libretro-database/dat not found. Run `git submodule update --init`.')
+	if (!fs.existsSync('libretro-database/metadat')) {
+		throw new Error('libretro-database/metadat not found. Run `git submodule update --init`.')
 	}
+	fs.mkdirSync(outputDir, { recursive: true })
 	const useCache = args.includes('--cached')
 
 	console.log('Wii/GameCube')
