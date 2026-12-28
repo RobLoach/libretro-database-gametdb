@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert')
 const path = require('path')
-const { cleanCompanies, cleanDescription, cleanLanguages, cleanTitle, datEntry, gameToEntry, getDat, getDatabase, getOutput, parseDat, readDB, renameGames, serialRegion } = require('..')
+const { cleanCompanies, cleanDescription, cleanLanguages, cleanTitle, datEntry, gameToEntry, getDat, getDatabase, getMetadataDat, getOutput, matchDigital, parseDat, readDB, renameGames, serialRegion } = require('..')
 
 const fixture = path.join(__dirname, 'fixtures', 'wiitdb.xml')
 
@@ -319,8 +319,8 @@ game (
 )
 `)
 	assert.deepStrictEqual(redump, [
-		{ name: 'Okami (USA)', crc: '1A2B3C4D' },
-		{ name: 'No Dump (USA)', crc: undefined }
+		{ name: 'Okami (USA)', region: undefined, serial: 'RVL-ROWE-USA', crc: '1A2B3C4D' },
+		{ name: 'No Dump (USA)', region: undefined, serial: undefined, crc: undefined }
 	])
 	assert.deepStrictEqual(renameGames([
 		{ name: 'Other: Demo (USA)', serial: 'DOTE01' },
@@ -329,4 +329,57 @@ game (
 		{ name: 'Okami (USA)', serial: 'ROWE08', crc: '1A2B3C4D' },
 		{ name: 'Other: Demo (USA)', serial: 'DOTE01' }
 	])
+})
+
+test('matchDigital finds games by CRC, serial, or an unambiguous title', () => {
+	const game = (id, type, title, crc) => ({
+		id: [id],
+		type: [type],
+		region: ['NTSC-U'],
+		genre: ['puzzle'],
+		locale: [{ $: { lang: 'EN' }, title: [title] }],
+		rom: crc ? [{ $: { crc } }] : []
+	})
+	const games = [
+		game('WAAE', 'WiiWare', 'Named Differently', '0000000a'),
+		game('WBBE', 'WiiWare', 'Also Different'),
+		game('WCCE', 'WiiWare', 'The Game: Part & Parcel'),
+		game('XCCE', 'WiiWare', 'The Game: Part & Parcel (Demo)'),
+		game('FDDE', 'VC-NES', 'Castle'),
+		game('JDDE', 'VC-SNES', 'Castle'),
+		game('WEEE', 'WiiWare', 'Twice'),
+		game('WFFE', 'WiiWare', 'Twice'),
+		game('RGGE01', '', 'Disc')
+	]
+	const matches = matchDigital(games, [
+		{ name: 'By CRC (USA) (WiiWare)', region: 'USA', crc: '0000000A' },
+		{ name: 'By Serial (USA) (WiiWare)', region: 'USA', serial: 'WBBE', crc: '0000000B' },
+		{ name: 'Game, The - Part and Parcel (USA) (WiiWare)', region: 'USA, Europe', crc: '0000000C' },
+		{ name: 'Castle (USA) (SNES) (Virtual Console)', region: 'USA', crc: '0000000D' },
+		{ name: 'Castle (Japan) (SNES) (Virtual Console)', region: 'Japan', crc: '0000000E' },
+		{ name: 'Castle (USA) (SNES) (Virtual Console) (DLC)', region: 'USA', crc: '0000000F' },
+		{ name: 'Twice (USA) (WiiWare)', region: 'USA', crc: '00000010' },
+		{ name: 'Disc (USA) (Channel)', region: 'USA', crc: '00000011' }
+	])
+	assert.deepStrictEqual(matches.map(({ serial, crc }) => ({ serial, crc })), [
+		{ serial: 'WAAE', crc: '0000000A' },
+		{ serial: 'WBBE', crc: '0000000B' },
+		{ serial: 'WCCE', crc: '0000000C' },
+		{ serial: 'JDDE', crc: '0000000D' }
+	])
+	assert.strictEqual(getMetadataDat(matches.slice(0, 1), 'Nintendo - Wii (Digital)', 'wad', '2026.12.27'), `clrmamepro (
+	name "Nintendo - Wii (Digital)"
+	description "Nintendo - Wii (Digital)"
+	version "2026.12.27"
+	extensions "wad"
+	homepage "https://github.com/RobLoach/libretro-database-gametdb"
+)
+
+game (
+	comment "By CRC (USA) (WiiWare)"
+	serial "WAAE"
+	genre "Puzzle"
+	rom ( crc 0000000A )
+)
+`)
 })
