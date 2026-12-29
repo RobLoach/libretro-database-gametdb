@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert')
 const path = require('path')
-const { cleanCompanies, cleanDescription, cleanLanguages, cleanTitle, datEntry, gameToEntry, getDat, getDatabase, getMetadataDat, getOutput, getSourceDat, matchDigital, matchSource, parseDat, readDB, renameGames, serialId, serialRegion } = require('..')
+const { cleanCompanies, cleanDescription, cleanLanguages, cleanTitle, datEntry, gameToEntry, getDat, getDatabase, getMetadataDat, getOutput, getSourceDat, matchDigital, matchSource, parseDat, readDB, renameGames, scanSerial, serialId, serialRegion } = require('..')
 
 const fixture = path.join(__dirname, 'fixtures', 'wiitdb.xml')
 
@@ -451,4 +451,33 @@ test('gameToEntry skips placeholder release dates', () => {
 	assert.deepStrictEqual(date('2010', '01', '01'), [undefined, undefined, undefined])
 	assert.deepStrictEqual(date('2014', '', ''), [undefined, undefined, undefined])
 	assert.deepStrictEqual(date('', '', ''), [undefined, undefined, undefined])
+})
+
+test('scanSerial hyphenates PlayStation 3 serials', () => {
+	assert.strictEqual(scanSerial('BLES01393'), 'BLES-01393')
+	assert.strictEqual(scanSerial('GAAE01'), 'GAAE01')
+	assert.strictEqual(scanSerial('ABBE'), 'ABBE')
+})
+
+test('getSourceDat keeps PlayStation 3 serials that scans find', () => {
+	const game = (id, title) => ({
+		id: [id],
+		type: ['PS3'],
+		region: ['PAL'],
+		locale: [{ $: { lang: 'EN' }, title: [title] }]
+	})
+	const games = [game('BLES00001', 'Plain'), game('BLES00002', 'Suffixed'), game('BLES00003', 'Shared'), game('BLES00004', 'Only in GameTDB')]
+	const matches = matchSource(games, [
+		{ name: 'Plain (Europe)', serial: 'BLES-00001' },
+		{ name: 'Plain (Europe)', serial: 'BLES-00001/ANZ' },
+		{ name: 'Suffixed (Europe) (En,Fr)', serial: 'BLES-00002/ANZ' },
+		{ name: 'Shared (Europe)', serial: 'BLES-00003/E' },
+		{ name: 'Shared (Russia)', serial: 'BLES-00003/RUS' }
+	], { types: ['PS3'] })
+	const dat = parseDat(getSourceDat(getDatabase(games), matches, 'serial', 'Sony - PlayStation 3', 'iso'))
+	assert.deepStrictEqual(dat.filter(entry => entry.name).map(entry => [entry.name, entry.serial]), [
+		['Only in GameTDB (Europe)', 'BLES-00004'],
+		['Shared (Europe)', 'BLES-00003'],
+		['Suffixed (Europe) (En,Fr)', 'BLES-00002']
+	])
 })

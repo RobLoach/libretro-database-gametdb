@@ -679,6 +679,13 @@ function serialId(serial) {
 }
 
 /**
+ * The serial scans look for, like "BLES-01393" for GameTDB's "BLES01393".
+ */
+function scanSerial(id) {
+	return id.replace(/^([A-Z]{4})(\d{5})$/, '$1-$2')
+}
+
+/**
  * Find the GameTDB data of the games in another database, by CRC, then the ID in their serial.
  */
 function matchSource(games, source, { types, pad }) {
@@ -751,9 +758,21 @@ function getMetadataDat(database, title, extension, version) {
  */
 function getSourceDat(database, matches, key, title, extension, version) {
 	const keys = new Map(matches.filter(game => game[key]).map(game => [game[key], game]))
-	const ids = new Set([...keys.values()].map(game => game.id))
-	// GameTDB's CRCs of DS and 3DS games are of encrypted dumps, which No-Intro's decrypted ones don't replace
-	const kept = database.filter(game => !keys.has(game[key]) && (!ids.has(game.serial) || (key == 'crc' && game.crc)))
+	const names = new Map()
+	for (const { id, name } of keys.values()) {
+		names.set(id, (names.get(id) ?? new Set()).add(name))
+	}
+	const kept = database
+		.map(game => ({ ...game, id: game.serial, serial: scanSerial(game.serial) }))
+		.filter(game => !keys.has(game[key]) && (
+			!names.has(game.id) ||
+			// GameTDB's CRCs of DS and 3DS games are of encrypted dumps, which No-Intro's decrypted ones don't replace
+			(key == 'crc' && game.crc) ||
+			// Redump can have a PlayStation 3 serial with a suffix only, like "BLES-01038/ANZ", which scans don't find
+			(key == 'serial' && game.serial != game.id)
+		))
+		.map(game => key == 'serial' && names.get(game.id)?.size == 1 ? { ...game, name: [...names.get(game.id)][0] } : game)
+		.sort(compareGames)
 	return getDat(kept, title, extension, version) + [...keys.values()].map(game => metadataEntry(game, key)).join('')
 }
 
@@ -927,6 +946,7 @@ module.exports = {
 	parseDat,
 	readDB,
 	renameGames,
+	scanSerial,
 	serialId,
 	serialRegion
 }
